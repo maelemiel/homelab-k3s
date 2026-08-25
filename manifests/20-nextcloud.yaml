@@ -1,0 +1,107 @@
+# Prérequis : Secret (voir README) :
+#   kubectl -n nextcloud create secret generic nextcloud-secrets \
+#     --from-literal=admin-password='<VOTRE_MDP>'
+# Note : install initiale SQLite via occ :
+#   kubectl exec -it deploy/nextcloud -c nextcloud -- su -s /bin/bash www-data -c \
+#     "php /var/www/html/occ maintenance:install --admin-user mael \
+#      --admin-pass '<VOTRE_MDP>' --data-dir /var/www/html/data"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: nextcloud
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: nextcloud-data
+  namespace: nextcloud
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 50Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nextcloud
+  namespace: nextcloud
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: nextcloud}
+  template:
+    metadata:
+      labels: {app: nextcloud}
+    spec:
+      containers:
+      - name: nextcloud
+        image: nextcloud:apache
+        imagePullPolicy: Always
+        env:
+        - name: NEXTCLOUD_TRUSTED_DOMAINS
+          value: "nextcloud.<TAILNET>.ts.net"
+        - name: OVERWRITEPROTOCOL
+          value: "https"
+        - name: TRUSTED_PROXIES
+          value: "10.42.0.0/16 100.64.0.0/10"
+        ports:
+        - containerPort: 80
+        readinessProbe:
+          # Host header obligatoire : NC rejette en 400 tout host hors trusted_domains
+          httpGet:
+            path: /status.php
+            port: 80
+            httpHeaders:
+            - name: Host
+              value: "nextcloud.<TAILNET>.ts.net"
+          initialDelaySeconds: 60
+          periodSeconds: 10
+        volumeMounts:
+        - {name: data, mountPath: /var/www/html}
+      - name: cron
+        # Sidecar plutôt que CronJob : même node que le pod = pas de conflit
+        # d'attachement du volume RWO
+        image: nextcloud:apache
+        imagePullPolicy: Always
+        command: ["/bin/sh", "-c"]
+        args: ["while true; do sleep 300; su -s /bin/bash www-data -c 'php /var/www/html/occ background:cron' || true; done"]
+        volumeMounts:
+        - {name: data, mountPath: /var/www/html}
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: nextcloud-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nextcloud
+  namespace: nextcloud
+spec:
+  selector: {app: nextcloud}
+  ports:
+  - {port: 80, targetPort: 80}
+---
+# Nom d'hôte = 1re valeur de spec.tls.hosts → nextcloud.<TAILNET>.ts.net
+# Cert Let's Encrypt provisionné automatiquement par l'operator Tailscale
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nextcloud
+  namespace: nextcloud
+spec:
+  ingressClassName: tailscale
+  tls:
+  - hosts: [nextcloud]
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: nextcloud
+            port: {number: 80}

@@ -1,0 +1,13 @@
+# Snapshots automatiques Longhorn, 2x/jour, 4 retenus (groupe default = tous les volumes)
+apiVersion: longhorn.io/v1beta2
+kind: RecurringJob
+metadata:
+  name: snapshot-12h
+  namespace: longhorn-system
+spec:
+  name: snapshot-12h
+  groups: [default]
+  task: snapshot
+  cron: "0 2,14 * * *"
+  retain: 4
+  concurrency: 2

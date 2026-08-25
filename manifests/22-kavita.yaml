@@ -1,0 +1,77 @@
+# ⚠️ L'image Docker Hub kizaing/kavita est morte depuis 2024 — registre réel : ghcr.io/kareadita
+# Compte admin : à créer au premier accès (setup wizard)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kavita
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: kavita-config
+  namespace: kavita
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kavita
+  namespace: kavita
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: kavita}
+  template:
+    metadata:
+      labels: {app: kavita}
+    spec:
+      containers:
+      - name: kavita
+        image: ghcr.io/kareadita/kavita:0.9.0.2
+        ports:
+        - {containerPort: 5000}
+        readinessProbe:
+          tcpSocket: {port: 5000}
+          initialDelaySeconds: 30
+          periodSeconds: 10
+        volumeMounts:
+        - {name: config, mountPath: /kavita/config}
+      volumes:
+      - name: config
+        persistentVolumeClaim: {claimName: kavita-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kavita
+  namespace: kavita
+spec:
+  selector: {app: kavita}
+  ports:
+  - {port: 5000, targetPort: 5000}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: kavita
+  namespace: kavita
+spec:
+  ingressClassName: tailscale
+  tls:
+  - hosts: [kavita]
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: kavita
+            port: {number: 5000}

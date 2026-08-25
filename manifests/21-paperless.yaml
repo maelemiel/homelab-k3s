@@ -1,0 +1,104 @@
+# Prérequis : Secret (voir README) :
+#   kubectl -n paperless create secret generic paperless-secrets \
+#     --from-literal=admin-password='<VOTRE_MDP>' \
+#     --from-literal=secret-key="$(openssl rand -hex 32)"
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: paperless
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: paperless-data
+  namespace: paperless
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: paperless}
+  template:
+    metadata:
+      labels: {app: paperless}
+    spec:
+      # OBLIGATOIRE : K8s injecte PAPERLESS_PORT=tcp://… (service-link) qui écrase
+      # le port réel de l'app puisque le Service s'appelle "paperless"
+      enableServiceLinks: false
+      containers:
+      - name: redis
+        image: redis:alpine
+      - name: paperless
+        image: ghcr.io/paperless-ngx/paperless-ngx:latest
+        env:
+        - {name: PAPERLESS_REDIS, value: "redis://localhost:6379"}
+        - name: PAPERLESS_ADMIN_USER
+          value: "admin"
+        - name: PAPERLESS_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef: {name: paperless-secrets, key: admin-password}
+        - name: PAPERLESS_SECRET_KEY
+          valueFrom:
+            secretKeyRef: {name: paperless-secrets, key: secret-key}
+        - {name: PAPERLESS_URL, value: "https://paperless.<TAILNET>.ts.net"}
+        - {name: PAPERLESS_CSRF_TRUSTED_ORIGINS, value: "https://paperless.<TAILNET>.ts.net"}
+        - {name: PAPERLESS_TRUSTED_PROXIES, value: "10.42.0.0/16 100.64.0.0/10"}
+        - {name: PAPERLESS_OCR_LANGUAGES, value: "fra"}
+        - {name: PAPERLESS_OCR_LANGUAGE, value: "fra"}
+        - {name: PAPERLESS_TIME_ZONE, value: "Europe/Paris"}
+        ports:
+        - {containerPort: 8000}
+        readinessProbe:
+          httpGet: {path: /accounts/login/, port: 8000}
+          initialDelaySeconds: 120
+          periodSeconds: 10
+          failureThreshold: 30
+        volumeMounts:
+        - {name: data, mountPath: /usr/src/paperless/data, subPath: data}
+        - {name: data, mountPath: /usr/src/paperless/media, subPath: media}
+        - {name: data, mountPath: /usr/src/paperless/consume, subPath: consume}
+        - {name: data, mountPath: /usr/src/paperless/export, subPath: export}
+      volumes:
+      - name: data
+        persistentVolumeClaim: {claimName: paperless-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  selector: {app: paperless}
+  ports:
+  - {port: 8000, targetPort: 8000}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: paperless
+  namespace: paperless
+spec:
+  ingressClassName: tailscale
+  tls:
+  - hosts: [paperless]
+  rules:
+  - http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: paperless
+            port: {number: 8000}
